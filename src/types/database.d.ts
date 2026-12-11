@@ -4,8 +4,8 @@
 // When running in the browser (non-Electron), window.database will be undefined,
 // so the database service layer checks for this and falls back gracefully.
 
-import type { Client, Expense, Invoice, Supplier, StockBatch, SupplierProduct,
-  InventoryProduct, SupplierPurchase, SupplierPaymentRecord } from 'src/_mock/_data';
+import type { Client, Expense, Invoice, Supplier, ManualDebt, StockBatch,
+  SupplierProduct, InventoryProduct, SupplierPurchase, SupplierPaymentRecord } from 'src/_mock/_data';
 
 // ======================================================================
 
@@ -37,6 +37,10 @@ interface DatabaseAPI {
   updateClient: (id: string, data: Partial<Client>) => Promise<void>;    // Update client fields
   deleteClient: (id: string) => Promise<void>;                           // Delete a client
   clearClients: () => Promise<void>;                                     // Delete all clients
+
+  // ── Client Manual Debts ──────────────────────────────────────────────
+  getManualDebts: (clientId: string) => Promise<ManualDebt[]>;           // Fetch manual debts for a client
+  addManualDebt: (data: ManualDebt) => Promise<ManualDebt>;              // Add manual debt and update client balance
 
   // ── Suppliers ────────────────────────────────────────────────────────
   getSuppliers: () => Promise<Omit<Supplier, 'catalog' | 'purchases' | 'payments'>[]>; // Fetch all suppliers (flat)

@@ -722,12 +722,22 @@ export function SalesNewInvoiceDialog({ open, onClose, onSave, editInvoice }: Pr
                   >
                     <Box>
                       <Typography variant="body2">{option.name}</Typography>
-                      <Typography variant="caption" color="text.secondary">
-                        {fCurrency(
-                          activeTab === 'retail'
-                            ? (option.retailPrice ?? option.sellPrice)
-                            : option.sellPrice
-                        )} / {option.unit ?? 'pcs'}
+                      <Typography variant="caption" color="text.secondary" component="span" sx={{ display: 'inline-flex', alignItems: 'baseline', gap: 0 }}>
+                        <span dir="ltr" style={{ unicodeBidi: 'isolate', whiteSpace: 'nowrap' }}>
+                          {fCurrency(
+                            activeTab === 'retail'
+                              ? (option.retailPrice ?? option.sellPrice)
+                              : option.sellPrice
+                          )} / {option.unit ?? 'pcs'}
+                          {option.buyingPrice > 0 && (
+                            <>
+                              {' / '}
+                              <Box component="span" sx={{ color: theme.palette.mode === 'dark' ? theme.palette.grey[400] : theme.palette.grey[600] }}>
+                                {option.buyingPrice}
+                              </Box>
+                            </>
+                          )}
+                        </span>
                       </Typography>
                     </Box>
                     <Chip

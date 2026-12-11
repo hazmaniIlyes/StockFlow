@@ -199,6 +199,75 @@ function registerAllHandlers(ipcMain, db) {
   });
 
   // ====================================================================
+  // CLIENT MANUAL DEBTS
+  // ====================================================================
+
+  // GET BY CLIENT ID — Returns manual debt history for a client (newest first)
+  ipcMain.handle('db:manualDebts:getByClientId', (_event, clientId) => {
+    const stmt = db.prepare(
+      'SELECT * FROM client_manual_debts WHERE clientId = ? ORDER BY date DESC, createdAt DESC'
+    );
+    return stmt.all(clientId);
+  });
+
+  // ADD — Inserts a manual debt record and updates the client's balance atomically
+  ipcMain.handle('db:manualDebts:add', (_event, data) => {
+    const amount = Number(data?.amount);
+    if (!Number.isFinite(amount) || amount <= 0) {
+      throw new Error('Manual debt amount must be greater than 0');
+    }
+    if (!data?.clientId) {
+      throw new Error('Client ID is required');
+    }
+
+    const debt = {
+      id: data.id,
+      clientId: data.clientId,
+      amount,
+      date: data.date || new Date().toISOString().split('T')[0],
+      note: typeof data.note === 'string' ? data.note : '',
+      createdAt: data.createdAt || new Date().toISOString(),
+    };
+
+    const getClientStmt = db.prepare('SELECT * FROM clients WHERE id = ?');
+    const insertDebtStmt = db.prepare(`
+      INSERT INTO client_manual_debts (id, clientId, amount, date, note, createdAt)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `);
+    const updateClientStmt = db.prepare(`
+      UPDATE clients
+      SET totalPurchases = ?, remainingBalance = ?, status = ?
+      WHERE id = ?
+    `);
+
+    const addDebtTransaction = db.transaction(() => {
+      const client = getClientStmt.get(debt.clientId);
+      if (!client) {
+        throw new Error('Client not found');
+      }
+
+      insertDebtStmt.run(
+        debt.id,
+        debt.clientId,
+        debt.amount,
+        debt.date,
+        debt.note,
+        debt.createdAt
+      );
+
+      const newTotalPurchases = (Number(client.totalPurchases) || 0) + debt.amount;
+      const newRemainingBalance = (Number(client.remainingBalance) || 0) + debt.amount;
+      const totalPaid = Number(client.totalPaid) || 0;
+      const newStatus = newRemainingBalance <= 0 ? 'paid' : totalPaid > 0 ? 'partly-paid' : 'unpaid';
+
+      updateClientStmt.run(newTotalPurchases, newRemainingBalance, newStatus, debt.clientId);
+    });
+
+    addDebtTransaction();
+    return debt;
+  });
+
+  // ====================================================================
   // SUPPLIERS
   // ====================================================================
 

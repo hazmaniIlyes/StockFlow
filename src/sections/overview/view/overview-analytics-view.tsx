@@ -8,6 +8,13 @@ import Collapse from '@mui/material/Collapse';
 import ButtonBase from '@mui/material/ButtonBase';
 import Typography from '@mui/material/Typography';
 
+import {
+  calcRevenueHT,
+  toLocalISODate,
+  calcProfitMetrics,
+  normalizeDateString,
+} from 'src/utils/profit';
+
 import { DashboardContent } from 'src/layouts/dashboard';
 import { useClients, useExpenses, useSettings, useInventory, useSuppliers, useTranslation } from 'src/contexts';
 
@@ -76,44 +83,26 @@ export function OverviewAnalyticsView() {
   // ============ COMPUTED METRICS ============
   const metrics = useMemo(() => {
     const now = new Date();
-    const today = now.toDateString();
-    const currentMonth = now.getMonth();
-    const currentYear = now.getFullYear();
-    const lastMonth = currentMonth === 0 ? 11 : currentMonth - 1;
-    const lastMonthYear = currentMonth === 0 ? currentYear - 1 : currentYear;
+    const todayStr = toLocalISODate(now);
+    const currentYM = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+    const lastMonthDate = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+    const lastMonthYM = `${lastMonthDate.getFullYear()}-${String(lastMonthDate.getMonth() + 1).padStart(2, '0')}`;
 
-    let todayRevenue = 0;
-    let thisMonthRevenue = 0;
-    let lastMonthRevenue = 0;
+    const todayInvoices: Invoice[] = [];
+    const thisMonthInvoices: Invoice[] = [];
+    const lastMonthInvoices: Invoice[] = [];
     let pendingPayments = 0;
-    let tvaCollected = 0;
-
-    const productBuyMap = new Map(products.map((p) => [p.name, p.buyingPrice]));
-    let lastMonthCOGS = 0;
 
     invoices.forEach((inv) => {
-      const invDate = new Date(inv.createdAt);
-      const invMonth = invDate.getMonth();
-      const invYear = invDate.getFullYear();
-
-      // Today
-      if (invDate.toDateString() === today) {
-        todayRevenue += inv.total;
+      const norm = normalizeDateString(inv.createdAt);
+      if (norm === todayStr) {
+        todayInvoices.push(inv);
       }
-
-      // This month
-      if (invMonth === currentMonth && invYear === currentYear) {
-        thisMonthRevenue += inv.total;
-        tvaCollected += inv.tvaAmount || 0;
+      if (norm && norm.slice(0, 7) === currentYM) {
+        thisMonthInvoices.push(inv);
       }
-
-      // Last month
-      if (invMonth === lastMonth && invYear === lastMonthYear) {
-        lastMonthRevenue += inv.total;
-        inv.products.forEach((item) => {
-          const buyingPrice = (item as any).buyingPrice ?? productBuyMap.get(item.name) ?? 0;
-          lastMonthCOGS += buyingPrice * item.quantity;
-        });
+      if (norm && norm.slice(0, 7) === lastMonthYM) {
+        lastMonthInvoices.push(inv);
       }
 
       // Pending payments (unpaid amount)
@@ -125,72 +114,51 @@ export function OverviewAnalyticsView() {
     // Suppliers owed
     const suppliersOwed = suppliers.reduce((sum, s) => sum + (s.totalOwed || 0), 0);
 
-    // Today's profit = Revenue - COGS - operational expenses for today
-    let todayCOGS = 0;
-    invoices.forEach((inv) => {
-      if (new Date(inv.createdAt).toDateString() === today) {
-        inv.products.forEach((item) => {
-          const buyingPrice = (item as any).buyingPrice ?? productBuyMap.get(item.name) ?? 0;
-          todayCOGS += buyingPrice * item.quantity;
-        });
-      }
-    });
-    let todayOpExpenses = 0;
-    expenses.forEach((exp) => {
-      if (new Date(exp.date).toDateString() === today) todayOpExpenses += exp.amount;
-    });
-    const todayProfit = todayRevenue - todayCOGS - todayOpExpenses;
-
-    // Last month profit = Last month revenue - COGS - operational expenses in last month
-    let lastMonthOpExpenses = 0;
-    expenses.forEach((exp) => {
-      const expDate = new Date(exp.date);
-      if (expDate.getMonth() === lastMonth && expDate.getFullYear() === lastMonthYear) {
-        lastMonthOpExpenses += exp.amount;
-      }
-    });
-    const lastMonthProfit = lastMonthRevenue - lastMonthCOGS - lastMonthOpExpenses;
+    // Unified Gross Profit = Revenue (HT) - COGS (expenses not subtracted)
+    const todayCalc = calcProfitMetrics(todayInvoices, products);
+    const thisMonthRevenue = calcRevenueHT(thisMonthInvoices);
+    const lastMonthCalc = calcProfitMetrics(lastMonthInvoices, products);
 
     return {
-      todayRevenue,
+      todayRevenue: todayCalc.revenueHT,
       thisMonthRevenue,
-      lastMonthRevenue,
+      lastMonthRevenue: lastMonthCalc.revenueHT,
       pendingPayments,
-      todayProfit,
-      lastMonthProfit,
+      todayProfit: todayCalc.grossProfit,
+      lastMonthProfit: lastMonthCalc.grossProfit,
       suppliersOwed,
       tvaCollected: getTvaCollectedSinceReset(),
     };
-  }, [invoices, suppliers, expenses, products, getTvaCollectedSinceReset, todayDate]);
+  }, [invoices, suppliers, products, getTvaCollectedSinceReset, todayDate]);
 
   // ============ KPI SPARKLINE CHART DATA ============
   const kpiChartData = useMemo(() => {
     const now = new Date();
-    const today = now.toDateString();
+    const currentYM = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
     const currentMonth = now.getMonth();
     const currentYear = now.getFullYear();
 
-    // Today Revenue — last 7 days daily (today is rightmost point)
+    // Today Revenue (HT) — last 7 days daily (today is rightmost point)
     const revenueByHour = new Array(7).fill(0);
     const hourLabels: string[] = [];
     for (let i = 6; i >= 0; i--) {
       const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i);
-      const ds = d.toDateString();
-      let dayRev = 0;
-      invoices.forEach((inv) => {
-        if (new Date(inv.createdAt).toDateString() === ds) dayRev += inv.total;
-      });
-      revenueByHour[6 - i] = dayRev;
+      const ds = toLocalISODate(d);
+      const dayInvoices = invoices.filter((inv) => normalizeDateString(inv.createdAt) === ds);
+      revenueByHour[6 - i] = calcRevenueHT(dayInvoices);
       hourLabels.push(d.toLocaleDateString(dateLocale, { weekday: 'short' }));
     }
 
-    // This Month Revenue — daily buckets
+    // This Month Revenue (HT) — daily buckets
     const daysInMonth = new Date(currentYear, currentMonth + 1, 0).getDate();
     const revenueByDay = new Array(daysInMonth).fill(0);
     invoices.forEach((inv) => {
-      const d = new Date(inv.createdAt);
-      if (d.getMonth() === currentMonth && d.getFullYear() === currentYear) {
-        revenueByDay[d.getDate() - 1] += inv.total;
+      const norm = normalizeDateString(inv.createdAt);
+      if (norm && norm.slice(0, 7) === currentYM) {
+        const day = Number(norm.slice(8, 10));
+        if (day >= 1 && day <= daysInMonth) {
+          revenueByDay[day - 1] += Number.isFinite(inv.subtotal) ? inv.subtotal : 0;
+        }
       }
     });
     const dayLabels = Array.from({ length: daysInMonth }, (_, i) => `${i + 1}`);
@@ -200,10 +168,10 @@ export function OverviewAnalyticsView() {
     const pendingMonthLabels: string[] = [];
     for (let i = 6; i >= 0; i--) {
       const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i);
-      const ds = d.toDateString();
+      const ds = toLocalISODate(d);
       let dayPending = 0;
       invoices.forEach((inv) => {
-        if (new Date(inv.createdAt).toDateString() === ds && inv.status !== 'paid') {
+        if (normalizeDateString(inv.createdAt) === ds && inv.status !== 'paid') {
           dayPending += inv.total - inv.amountPaid;
         }
       });
@@ -211,29 +179,15 @@ export function OverviewAnalyticsView() {
       pendingMonthLabels.push(d.toLocaleDateString(dateLocale, { weekday: 'short' }));
     }
 
-    // Today Profit — last 7 days daily profit = Revenue - COGS - operational expenses
-    const chartProductBuyMap = new Map(products.map((p) => [p.name, p.buyingPrice]));
+    // Today Gross Profit — last 7 days daily Gross Profit = Revenue (HT) - COGS
     const profitByDay: number[] = [];
     const profitDayLabels: string[] = [];
     for (let i = 6; i >= 0; i--) {
       const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i);
-      const ds = d.toDateString();
-      let dayRevenue = 0;
-      let dayCOGS = 0;
-      let dayOpExpenses = 0;
-      invoices.forEach((inv) => {
-        if (new Date(inv.createdAt).toDateString() === ds) {
-          dayRevenue += inv.total;
-          inv.products.forEach((item) => {
-            const buyingPrice = (item as any).buyingPrice ?? chartProductBuyMap.get(item.name) ?? 0;
-            dayCOGS += buyingPrice * item.quantity;
-          });
-        }
-      });
-      expenses.forEach((exp) => {
-        if (new Date(exp.date).toDateString() === ds) dayOpExpenses += exp.amount;
-      });
-      profitByDay.push(Math.max(0, dayRevenue - dayCOGS - dayOpExpenses));
+      const ds = toLocalISODate(d);
+      const dayInvoices = invoices.filter((inv) => normalizeDateString(inv.createdAt) === ds);
+      const { grossProfit } = calcProfitMetrics(dayInvoices, products);
+      profitByDay.push(Math.max(0, grossProfit));
       profitDayLabels.push(d.toLocaleDateString(dateLocale, { weekday: 'short' }));
     }
 
@@ -243,7 +197,7 @@ export function OverviewAnalyticsView() {
       pendingPayments: { categories: pendingMonthLabels, series: pendingByMonth },
       todayProfit: { categories: profitDayLabels, series: profitByDay },
     };
-  }, [invoices, expenses, products, dateLocale, todayDate]);
+  }, [invoices, products, dateLocale, todayDate]);
 
   // ============ CASH FLOW DATA (last 6 months) ============
   const cashFlowData = useMemo(() => {

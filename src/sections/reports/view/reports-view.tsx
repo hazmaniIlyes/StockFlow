@@ -1,11 +1,18 @@
 import { useMemo, useState, useCallback } from 'react';
 
 import Box from '@mui/material/Box';
+import Chip from '@mui/material/Chip';
 import Grid from '@mui/material/Grid';
 import Button from '@mui/material/Button';
-import MenuItem from '@mui/material/MenuItem';
 import TextField from '@mui/material/TextField';
 import Typography from '@mui/material/Typography';
+
+import {
+  isDateInRange,
+  calcProfitMetrics,
+  toLocalISODate,
+  normalizeDateString,
+} from 'src/utils/profit';
 
 import { DashboardContent } from 'src/layouts/dashboard';
 import { useClients, useExpenses, useInventory, useSuppliers, useTranslation } from 'src/contexts';
@@ -21,44 +28,81 @@ import { ReportsRevenueExpensesChart } from '../reports-revenue-expenses-chart';
 
 // ======================================================================
 
-const DATE_RANGE_VALUES = ['this-month', 'last-month', 'this-year', 'all'] as const;
+type DatePreset = 'today' | 'this-month' | 'last-month' | 'this-year' | 'all';
 
-type DateRange = (typeof DATE_RANGE_VALUES)[number];
-
-// ======================================================================
-
-function filterByDateRange<T>(items: T[], dateExtractor: (item: T) => string, range: DateRange): T[] {
-  if (range === 'all') return items;
-
+function getPresetRange(preset: DatePreset): { startDate: string; endDate: string } {
   const now = new Date();
-  const currentMonth = now.getMonth();
-  const currentYear = now.getFullYear();
+  const y = now.getFullYear();
+  const m = now.getMonth();
 
-  return items.filter((item) => {
-    const d = new Date(dateExtractor(item));
-    if (range === 'this-month') return d.getMonth() === currentMonth && d.getFullYear() === currentYear;
-    if (range === 'last-month') {
-      const lastMonth = currentMonth === 0 ? 11 : currentMonth - 1;
-      const lastMonthYear = currentMonth === 0 ? currentYear - 1 : currentYear;
-      return d.getMonth() === lastMonth && d.getFullYear() === lastMonthYear;
-    }
-    if (range === 'this-year') return d.getFullYear() === currentYear;
-    return true;
-  });
+  if (preset === 'today') {
+    const today = toLocalISODate(now);
+    return { startDate: today, endDate: today };
+  }
+  if (preset === 'this-month') {
+    return {
+      startDate: toLocalISODate(new Date(y, m, 1)),
+      endDate: toLocalISODate(new Date(y, m + 1, 0)),
+    };
+  }
+  if (preset === 'last-month') {
+    return {
+      startDate: toLocalISODate(new Date(y, m - 1, 1)),
+      endDate: toLocalISODate(new Date(y, m, 0)),
+    };
+  }
+  if (preset === 'this-year') {
+    return {
+      startDate: `${y}-01-01`,
+      endDate: `${y}-12-31`,
+    };
+  }
+  return { startDate: '', endDate: '' };
 }
 
 // ======================================================================
 
 export function ReportsView() {
-  const [dateRange, setDateRange] = useState<DateRange>('all');
+  const defaultRange = useMemo(() => getPresetRange('this-month'), []);
+  const [startDate, setStartDate] = useState(defaultRange.startDate);
+  const [endDate, setEndDate] = useState(defaultRange.endDate);
+  const [appliedRange, setAppliedRange] = useState(defaultRange);
+  const [dateError, setDateError] = useState('');
   const { t, language, dir } = useTranslation();
 
-  const dateRangeLabels: Record<DateRange, string> = {
-    'this-month': t('reports.thisMonth'),
-    'last-month': t('reports.lastMonth'),
-    'this-year': t('reports.thisYear'),
-    'all': t('reports.allTime'),
+  const handleDateChange = (nextStart: string, nextEnd: string) => {
+    setStartDate(nextStart);
+    setEndDate(nextEnd);
+    if (nextStart && nextEnd && nextStart > nextEnd) {
+      setDateError(t('reports.invalidDateRange'));
+      return;
+    }
+    setDateError('');
+    setAppliedRange({ startDate: nextStart, endDate: nextEnd });
   };
+
+  const handlePresetClick = (preset: DatePreset) => {
+    const next = getPresetRange(preset);
+    setStartDate(next.startDate);
+    setEndDate(next.endDate);
+    setDateError('');
+    setAppliedRange(next);
+  };
+
+  const activePreset = useMemo<DatePreset | null>(() => {
+    const presets: DatePreset[] = ['today', 'this-month', 'last-month', 'this-year', 'all'];
+    return (
+      presets.find((p) => {
+        const r = getPresetRange(p);
+        return r.startDate === appliedRange.startDate && r.endDate === appliedRange.endDate;
+      }) ?? null
+    );
+  }, [appliedRange]);
+
+  const rangeLabel = useMemo(() => {
+    if (!appliedRange.startDate && !appliedRange.endDate) return t('reports.allTime');
+    return `${appliedRange.startDate || '...'} → ${appliedRange.endDate || '...'}`;
+  }, [appliedRange, t]);
 
   // Get data from contexts
   const { invoices } = useInvoices();
@@ -67,72 +111,84 @@ export function ReportsView() {
   const { expenses } = useExpenses();
   const { products } = useInventory();
 
-  // Filter data by selected range
+  // Filter data by applied range (timezone-safe, end date inclusive)
   const filteredInvoices = useMemo(
-    () => filterByDateRange(invoices, (i) => i.createdAt, dateRange),
-    [invoices, dateRange]
+    () => invoices.filter((i) => isDateInRange(i.createdAt, appliedRange.startDate, appliedRange.endDate)),
+    [invoices, appliedRange]
   );
   const filteredExpenses = useMemo(
-    () => filterByDateRange(expenses, (e) => e.date, dateRange),
-    [expenses, dateRange]
+    () => expenses.filter((e) => isDateInRange(e.date, appliedRange.startDate, appliedRange.endDate)),
+    [expenses, appliedRange]
   );
 
-  // Summary metrics
+  // Summary metrics using shared profit helper
   const summary = useMemo(() => {
-    // Use total (TTC) to represent the full value of the sale regardless of payment status
-    const revenue = filteredInvoices.reduce((s, i) => s + i.total, 0);
-    const supplierCosts = suppliers.reduce((s, sp) => {
-      // Always re-sum from the purchases array — single consistent path for all date ranges
-      const filteredPurchases = filterByDateRange(sp.purchases || [], (p) => p.date, dateRange);
-      return s + filteredPurchases.reduce((sum, p) => sum + p.amountPaid, 0);
-    }, 0);
-    const overheadExpenses = filteredExpenses.reduce((s, e) => s + e.amount, 0);
-    const totalExpenses = supplierCosts + overheadExpenses;
-    const netProfit = revenue - totalExpenses;
+    const { revenueHT, cogs, grossProfit } = calcProfitMetrics(filteredInvoices, products);
+    const operatingExpenses = filteredExpenses.reduce((s, e) => s + e.amount, 0);
+    const netProfit = grossProfit - operatingExpenses;
     const clientReceivables = clients.reduce((s, c) => s + (c.remainingBalance || 0), 0);
     const supplierPayables = suppliers.reduce((s, sp) => s + (sp.totalOwed || 0), 0);
     const outstandingBalance = clientReceivables - supplierPayables;
 
-    return { revenue, totalExpenses, netProfit, outstandingBalance };
-  }, [filteredInvoices, filteredExpenses, dateRange, suppliers, clients]);
+    return { revenueHT, cogs, grossProfit, operatingExpenses, netProfit, outstandingBalance };
+  }, [filteredInvoices, filteredExpenses, products, suppliers, clients]);
 
-  // Monthly data for charts — uses the filtered invoices/expenses so the chart
-  // responds to the date range selector
+  // Monthly data for charts — grouped by real YYYY-MM inside the selected range
   const monthlyData = useMemo(() => {
-    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-    const revenueByMonth = new Array(12).fill(0);
-    const expensesByMonth = new Array(12).fill(0);
+    const dateLocale = language === 'ar' ? 'ar-DZ' : language === 'fr' ? 'fr-FR' : 'en-US';
+    const monthInvoicesMap = new Map<string, typeof filteredInvoices>();
+    const monthExpensesMap = new Map<string, number>();
 
     filteredInvoices.forEach((inv) => {
-      const d = new Date(inv.createdAt);
-      revenueByMonth[d.getMonth()] += inv.total;
+      const norm = normalizeDateString(inv.createdAt);
+      if (!norm) return;
+      const ym = norm.slice(0, 7);
+      const list = monthInvoicesMap.get(ym) ?? [];
+      list.push(inv);
+      monthInvoicesMap.set(ym, list);
     });
 
     filteredExpenses.forEach((exp) => {
-      const d = new Date(exp.date);
-      expensesByMonth[d.getMonth()] += exp.amount;
+      const norm = normalizeDateString(exp.date);
+      if (!norm) return;
+      const ym = norm.slice(0, 7);
+      monthExpensesMap.set(ym, (monthExpensesMap.get(ym) ?? 0) + exp.amount);
     });
 
-    suppliers.forEach((sp) => {
-      filterByDateRange(sp.purchases || [], (p) => p.date, dateRange).forEach((p) => {
-        const d = new Date(p.date);
-        expensesByMonth[d.getMonth()] += p.amountPaid;
-      });
-    });
+    const allMonths = Array.from(
+      new Set([...monthInvoicesMap.keys(), ...monthExpensesMap.keys()])
+    ).sort((a, b) => a.localeCompare(b));
 
-    // Profit margin per month
-    const profitMargin = months.map((_, i) => {
-      const rev = revenueByMonth[i];
-      return rev > 0 ? ((rev - expensesByMonth[i]) / rev) * 100 : 0;
+    const categories: string[] = [];
+    const revenueSeries: number[] = [];
+    const expensesSeries: number[] = [];
+    const grossProfitSeries: number[] = [];
+    const profitMargin: number[] = [];
+
+    allMonths.forEach((ym) => {
+      const [yStr, mStr] = ym.split('-');
+      const label = new Intl.DateTimeFormat(dateLocale, { month: 'short', year: 'numeric' }).format(
+        new Date(Number(yStr), Number(mStr) - 1, 1)
+      );
+      const monthInvoices = monthInvoicesMap.get(ym) ?? [];
+      const { revenueHT, grossProfit } = calcProfitMetrics(monthInvoices, products);
+      const opExp = monthExpensesMap.get(ym) ?? 0;
+
+      categories.push(label);
+      revenueSeries.push(revenueHT);
+      expensesSeries.push(opExp);
+      grossProfitSeries.push(grossProfit);
+      profitMargin.push(revenueHT > 0 ? (grossProfit / revenueHT) * 100 : 0);
     });
 
     return {
-      categories: months,
-      revenueSeries: revenueByMonth,
-      expensesSeries: expensesByMonth,
+      categories,
+      revenueSeries,
+      expensesSeries,
+      grossProfitSeries,
       profitMargin,
     };
-  }, [filteredInvoices, filteredExpenses, suppliers, dateRange]);
+  }, [filteredInvoices, filteredExpenses, products, language]);
 
   // ── PDF Preview (opens in new tab → browser prints to PDF) ──────────────
   const buildReportHtml = useCallback(() => {
@@ -141,7 +197,6 @@ export function ReportsView() {
     const dateLocale = language === 'ar' ? 'ar-DZ' : language === 'fr' ? 'fr-FR' : 'en-GB';
     const fmt = (n: number) => `${Math.round(n).toLocaleString(numLocale)} DA`;
     const fmtDate = (dateStr: string) => { const d = new Date(dateStr); return isNaN(d.getTime()) ? dateStr : d.toLocaleDateString(dateLocale); };
-    const localizedMonths = Array.from({ length: 12 }, (_, i) => new Intl.DateTimeFormat(dateLocale, { month: 'short' }).format(new Date(2000, i, 1)));
     const pct = (n: number, of: number) => (of > 0 ? `${((n / of) * 100).toFixed(1)}%` : '0%');
 
     const statusBadge = (cls: string, label: string) =>
@@ -231,8 +286,11 @@ export function ReportsView() {
       .map(([cat, v]) => `<tr><td>${cat}</td><td class="ctr">${v.items}</td><td class="ctr">${v.stock}</td><td class="num">${fmt(v.cost)}</td><td class="num">${fmt(v.retail)}</td><td class="num">${fmt(v.retail - v.cost)}</td></tr>`)
       .join('');
 
-    const monthRows = localizedMonths
-      .map((m, i) => `<tr><td>${m}</td><td class="num">${fmt(monthlyData.revenueSeries[i])}</td><td class="num">${fmt(monthlyData.expensesSeries[i])}</td><td class="num">${fmt(monthlyData.revenueSeries[i] - monthlyData.expensesSeries[i])}</td></tr>`)
+    const monthRows = monthlyData.categories
+      .map(
+        (m, i) =>
+          `<tr><td>${m}</td><td class="num">${fmt(monthlyData.revenueSeries[i])}</td><td class="num">${fmt(monthlyData.expensesSeries[i])}</td><td class="num">${fmt(monthlyData.grossProfitSeries[i])}</td></tr>`
+      )
       .join('');
 
     const section = (title: string, content: string, pageBreak = false) =>
@@ -248,7 +306,7 @@ export function ReportsView() {
 <html lang="${language}" dir="${isRTL ? 'rtl' : 'ltr'}">
 <head>
   <meta charset="UTF-8">
-  <title>${t('reports.title')} — ${dateRangeLabels[dateRange]}</title>
+  <title>${t('reports.title')} — ${rangeLabel}</title>
   <style>
     *{margin:0;padding:0;box-sizing:border-box}
     body{font-family:'Segoe UI',Arial,sans-serif;background:#f5f5f5;color:#212b36;font-size:12px;padding-bottom:64px}
@@ -258,7 +316,7 @@ export function ReportsView() {
     .cover p{font-size:13px;opacity:.85}
     .cover .meta{text-align:${isRTL ? 'start' : 'end'};font-size:12px;opacity:.8}
     .content{padding:32px 40px}
-    .kpi-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:16px;margin-bottom:8px}
+    .kpi-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:16px;margin-bottom:8px}
     @media(max-width:700px){.kpi-grid{grid-template-columns:repeat(2,1fr)}}
     .kpi{padding:16px;border-radius:8px;border:1px solid #e0e0e0;text-align:center}
     .kpi .lbl{font-size:10px;color:#637381;margin-bottom:4px;text-transform:uppercase;letter-spacing:.5px}
@@ -305,7 +363,7 @@ export function ReportsView() {
   <div class="cover">
     <div>
       <h1>${t('reports.title')}</h1>
-      <p>${dateRangeLabels[dateRange]}</p>
+      <p dir="ltr" style="unicode-bidi:isolate">${rangeLabel}</p>
     </div>
     <div class="meta">
       <p>${t('common.date')}: ${new Date().toLocaleDateString(dateLocale)}</p>
@@ -315,14 +373,16 @@ export function ReportsView() {
     ${section(
       '',
       `<div class="kpi-grid">
-        <div class="kpi blue"><div class="lbl">${t('reports.totalRevenue')}</div><div class="val">${fmt(summary.revenue)}</div></div>
-        <div class="kpi red"><div class="lbl">${t('reports.totalExpenses')}</div><div class="val">${fmt(summary.totalExpenses)}</div></div>
+        <div class="kpi blue"><div class="lbl">${t('reports.totalRevenue')}</div><div class="val">${fmt(summary.revenueHT)}</div></div>
+        <div class="kpi blue"><div class="lbl">${t('reports.cogs')}</div><div class="val">${fmt(summary.cogs)}</div></div>
+        <div class="kpi ${summary.grossProfit >= 0 ? 'green' : 'red'}"><div class="lbl">${t('reports.grossProfit')}</div><div class="val">${fmt(summary.grossProfit)}</div></div>
+        <div class="kpi orange"><div class="lbl">${t('reports.operatingExpenses')}</div><div class="val">${fmt(summary.operatingExpenses)}</div></div>
         <div class="kpi ${summary.netProfit >= 0 ? 'green' : 'red'}"><div class="lbl">${t('reports.netProfit')}</div><div class="val">${fmt(summary.netProfit)}</div></div>
         <div class="kpi orange"><div class="lbl">${t('reports.outstandingBalance')}</div><div class="val">${fmt(summary.outstandingBalance)}</div></div>
       </div>`
     )}
     ${section(t('reports.revenueVsExpenses'), table(
-      th(t('common.month')) + th(t('reports.revenue'), 'num') + th(t('reports.expenses'), 'num') + th(t('reports.netProfit'), 'num'),
+      th(t('common.month')) + th(t('reports.revenue'), 'num') + th(t('reports.operatingExpenses'), 'num') + th(t('reports.grossProfit'), 'num'),
       monthRows
     ))}
     ${section(t('reports.salesReport'), table(
@@ -356,7 +416,7 @@ export function ReportsView() {
 </html>`;
 
     return html;
-  }, [t, language, dir, dateRange, dateRangeLabels, summary, monthlyData, filteredInvoices, filteredExpenses, clients, suppliers, products]);
+  }, [t, language, dir, rangeLabel, summary, monthlyData, filteredInvoices, filteredExpenses, clients, suppliers, products]);
 
   const handlePrintPdf = useCallback(() => {
     const printBar = `<div class="print-bar">
@@ -389,29 +449,36 @@ export function ReportsView() {
       <Box
         sx={{
           display: 'flex',
-          alignItems: 'center',
+          alignItems: { xs: 'flex-start', md: 'center' },
           justifyContent: 'space-between',
-          mb: { xs: 3, md: 5 },
+          mb: 2,
           flexWrap: 'wrap',
           gap: 2,
         }}
       >
         <Typography variant="h4">{t('reports.title')}</Typography>
 
-        <Box sx={{ display: 'flex', gap: 2, alignItems: 'center' }}>
+        <Box sx={{ display: 'flex', gap: 1.5, alignItems: 'center', flexWrap: 'wrap' }}>
           <TextField
-            select
+            type="date"
             size="small"
-            value={dateRange}
-            onChange={(e) => setDateRange(e.target.value as DateRange)}
-            sx={{ minWidth: 160 }}
-          >
-            {DATE_RANGE_VALUES.map((value) => (
-              <MenuItem key={value} value={value}>
-                {dateRangeLabels[value]}
-              </MenuItem>
-            ))}
-          </TextField>
+            label={t('reports.fromDate')}
+            value={startDate}
+            onChange={(e) => handleDateChange(e.target.value, endDate)}
+            slotProps={{ inputLabel: { shrink: true } }}
+            error={!!dateError}
+            sx={{ width: 165 }}
+          />
+          <TextField
+            type="date"
+            size="small"
+            label={t('reports.toDate')}
+            value={endDate}
+            onChange={(e) => handleDateChange(startDate, e.target.value)}
+            slotProps={{ inputLabel: { shrink: true } }}
+            error={!!dateError}
+            sx={{ width: 165 }}
+          />
 
           <Button
             variant="outlined"
@@ -430,11 +497,40 @@ export function ReportsView() {
         </Box>
       </Box>
 
+      {/* Quick Preset Chips & Validation Error */}
+      <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap', mb: { xs: 3, md: 4 } }}>
+        {(
+          [
+            { key: 'today', label: t('reports.today') },
+            { key: 'this-month', label: t('reports.thisMonth') },
+            { key: 'last-month', label: t('reports.lastMonth') },
+            { key: 'this-year', label: t('reports.thisYear') },
+            { key: 'all', label: t('reports.allTime') },
+          ] as const
+        ).map((preset) => (
+          <Chip
+            key={preset.key}
+            label={preset.label}
+            size="small"
+            variant={activePreset === preset.key ? 'filled' : 'outlined'}
+            color={activePreset === preset.key ? 'primary' : 'default'}
+            onClick={() => handlePresetClick(preset.key)}
+          />
+        ))}
+        {dateError && (
+          <Typography variant="caption" color="error" sx={{ marginInlineStart: 1 }}>
+            {dateError}
+          </Typography>
+        )}
+      </Box>
+
       {/* Summary Cards */}
       <Box sx={{ mb: 3 }}>
         <ReportsSummaryCards
-          revenue={summary.revenue}
-          totalExpenses={summary.totalExpenses}
+          revenue={summary.revenueHT}
+          cogs={summary.cogs}
+          grossProfit={summary.grossProfit}
+          operatingExpenses={summary.operatingExpenses}
           netProfit={summary.netProfit}
           outstandingBalance={summary.outstandingBalance}
         />

@@ -4,7 +4,7 @@
 // All context providers import from this file instead of calling window.database directly.
 
 // Import types so we get proper typing throughout the service layer
-import type { Client, Expense, Invoice, StockBatch,
+import type { Client, Expense, Invoice, ManualDebt, StockBatch,
   InventoryProduct, SupplierPurchase, SupplierPaymentRecord } from 'src/_mock/_data';
 
 // ======================================================================
@@ -92,6 +92,11 @@ export const clientsDB = {
   update: (id: string, data: Partial<Client>): Promise<void> => withDiskCheck(getDB().updateClient(id, data)),
   delete: (id: string): Promise<void> => withDiskCheck(getDB().deleteClient(id)),
   clearAll: (): Promise<void> => withDiskCheck(getDB().clearClients()),
+};
+
+export const manualDebtsDB = {
+  getByClient: (clientId: string): Promise<ManualDebt[]> => getDB().getManualDebts(clientId),
+  add: (debt: ManualDebt): Promise<ManualDebt> => withDiskCheck(getDB().addManualDebt(debt)),
 };
 
 // ======================================================================

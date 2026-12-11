@@ -163,6 +163,15 @@ export type PaymentRecord = {
   note: string;
 };
 
+export type ManualDebt = {
+  id: string;
+  clientId: string;
+  amount: number;
+  date: string;
+  note: string;
+  createdAt: string;
+};
+
 /** Derive clients from invoice data */
 const deriveClients = (invoices: Invoice[]): Client[] => {
   const clientMap = new Map<string, Client>();

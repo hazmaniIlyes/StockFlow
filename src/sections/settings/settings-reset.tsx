@@ -18,13 +18,13 @@ import DialogActions from '@mui/material/DialogActions';
 import DialogContent from '@mui/material/DialogContent';
 import DialogContentText from '@mui/material/DialogContentText';
 
+import { settingsDB, isElectron } from 'src/services/db';
 import { useClients, useExpenses, useInventory, useSuppliers, useTranslation } from 'src/contexts';
 
 import { Iconify } from 'src/components/iconify';
 import { useSnackbar } from 'src/components/snackbar';
 
 import { useInvoices } from 'src/sections/sales/context';
-import { settingsDB, isElectron } from 'src/services/db';
 
 // ======================================================================
 

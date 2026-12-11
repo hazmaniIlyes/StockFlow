@@ -1,5 +1,5 @@
-import { useMemo, useState, useCallback } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
+import { useMemo, useState, useEffect, useCallback } from 'react';
 
 import Box from '@mui/material/Box';
 import Card from '@mui/material/Card';
@@ -24,14 +24,16 @@ import { useSnackbar } from 'src/components/snackbar';
 import { useInvoices } from 'src/sections/sales/context';
 
 import { ClientsPaymentDialog } from '../clients-payment-dialog';
+import { ClientsManualDebtDialog } from '../clients-manual-debt-dialog';
 
 // ======================================================================
 
 type ActivityItem = {
   id: string;
-  type: 'invoice' | 'payment';
+  type: 'invoice' | 'payment' | 'manual_debt';
   date: string;
   description: string;
+  note?: string;
   amount: number;
   status?: 'paid' | 'partly-paid' | 'unpaid';
   invoiceId?: string;
@@ -44,14 +46,21 @@ export function ClientsDetailView() {
   const theme = useTheme();
   const { t, dir, language } = useTranslation();
   const dateLocale = language === 'ar' ? 'ar-DZ' : language === 'fr' ? 'fr-FR' : 'en';
-  const { showSuccess } = useSnackbar();
-  const { getClient, recordPayment } = useClients();
+  const { showSuccess, showError } = useSnackbar();
+  const { getClient, recordPayment, manualDebts, getManualDebts, addManualDebt } = useClients();
   const { invoices, recordPayment: recordInvoicePayment } = useInvoices();
 
   const clientData = getClient(id || '');
   const [paymentOpen, setPaymentOpen] = useState(false);
+  const [manualDebtOpen, setManualDebtOpen] = useState(false);
   const [activityPage, setActivityPage] = useState(0);
   const activityRowsPerPage = 10;
+
+  useEffect(() => {
+    if (clientData?.id) {
+      getManualDebts(clientData.id);
+    }
+  }, [clientData?.id, getManualDebts]);
 
   const clientInvoices = useMemo(
     () => (clientData ? invoices.filter((inv) => inv.client.name === clientData.name) : []),
@@ -91,9 +100,22 @@ export function ClientsDetailView() {
       }
     });
 
+    // Add manual debts
+    const clientManualDebts = manualDebts[clientData.id] ?? [];
+    clientManualDebts.forEach((debt) => {
+      activities.push({
+        id: `debt-${debt.id}`,
+        type: 'manual_debt',
+        date: debt.date,
+        description: t('clients.manualDebt'),
+        note: debt.note || undefined,
+        amount: debt.amount,
+      });
+    });
+
     // Sort by date descending (newest first)
     return activities.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-  }, [clientData, clientInvoices]);
+  }, [clientData, clientInvoices, manualDebts, t]);
 
   // Quick stats
   const stats = useMemo(() => {
@@ -152,6 +174,19 @@ export function ClientsDetailView() {
       handlePaymentSubmit(clientData.id, clientData.remainingBalance, t('clients.clearFullBalance'));
     }
   };
+
+  const handleManualDebtSubmit = useCallback(
+    async (data: { clientId: string; amount: number; date: string; note: string }) => {
+      try {
+        await addManualDebt(data);
+        showSuccess(t('clients.debtAdded'));
+      } catch (err) {
+        showError(err instanceof Error ? err.message : t('clients.failedToSave'));
+        throw err;
+      }
+    },
+    [addManualDebt, showSuccess, showError, t]
+  );
 
   if (!clientData) {
     return (
@@ -222,6 +257,14 @@ export function ClientsDetailView() {
             onClick={() => navigate('/sales?newInvoice=true')}
           >
             {t('clients.createInvoice')}
+          </Button>
+          <Button
+            variant="outlined"
+            color="warning"
+            startIcon={<Iconify icon="solar:add-circle-bold-duotone" width={20} />}
+            onClick={() => setManualDebtOpen(true)}
+          >
+            {t('clients.addDebt')}
           </Button>
           {clientData.remainingBalance > 0 && (
             <>
@@ -424,22 +467,26 @@ export function ClientsDetailView() {
                             bgcolor:
                               activity.type === 'payment'
                                 ? 'success.main'
-                                : alpha(
-                                    activity.status === 'paid'
-                                      ? theme.palette.success.main
-                                      : activity.status === 'partly-paid'
-                                        ? theme.palette.warning.main
-                                        : theme.palette.error.main,
-                                    0.16
-                                  ),
+                                : activity.type === 'manual_debt'
+                                  ? alpha(theme.palette.warning.main, 0.16)
+                                  : alpha(
+                                      activity.status === 'paid'
+                                        ? theme.palette.success.main
+                                        : activity.status === 'partly-paid'
+                                          ? theme.palette.warning.main
+                                          : theme.palette.error.main,
+                                      0.16
+                                    ),
                             color:
                               activity.type === 'payment'
                                 ? 'success.contrastText'
-                                : activity.status === 'paid'
-                                  ? 'success.main'
-                                  : activity.status === 'partly-paid'
-                                    ? 'warning.main'
-                                    : 'error.main',
+                                : activity.type === 'manual_debt'
+                                  ? 'warning.main'
+                                  : activity.status === 'paid'
+                                    ? 'success.main'
+                                    : activity.status === 'partly-paid'
+                                      ? 'warning.main'
+                                      : 'error.main',
                             zIndex: 1,
                           }}
                         >
@@ -447,7 +494,9 @@ export function ClientsDetailView() {
                             icon={
                               activity.type === 'payment'
                                 ? 'solar:check-circle-bold'
-                                : 'solar:document-text-bold'
+                                : activity.type === 'manual_debt'
+                                  ? 'solar:wallet-money-bold-duotone'
+                                  : 'solar:document-text-bold'
                             }
                             width={16}
                           />
@@ -467,7 +516,13 @@ export function ClientsDetailView() {
                             <Typography variant="subtitle2">{activity.description}</Typography>
                             <Typography
                               variant="subtitle2"
-                              color={activity.type === 'payment' ? 'success.main' : 'text.primary'}
+                              color={
+                                activity.type === 'payment'
+                                  ? 'success.main'
+                                  : activity.type === 'manual_debt'
+                                    ? 'warning.main'
+                                    : 'text.primary'
+                              }
                             >
                               {activity.type === 'payment' ? '+' : ''}
                               {fCurrency(activity.amount)}
@@ -479,11 +534,17 @@ export function ClientsDetailView() {
                               alignItems: 'center',
                               gap: 1,
                               mt: 0.5,
+                              flexWrap: 'wrap',
                             }}
                           >
                             <Typography variant="caption" color="text.secondary">
                               {fDateLocale(activity.date, dateLocale)}
                             </Typography>
+                            {activity.note && (
+                              <Typography variant="caption" color="text.secondary">
+                                • {activity.note}
+                              </Typography>
+                            )}
                             {activity.type === 'invoice' && activity.status && (
                               <Label
                                 color={
@@ -700,6 +761,14 @@ export function ClientsDetailView() {
         client={clientData}
         onClose={() => setPaymentOpen(false)}
         onSubmit={handlePaymentSubmit}
+      />
+
+      {/* Manual Debt Dialog */}
+      <ClientsManualDebtDialog
+        open={manualDebtOpen}
+        client={clientData}
+        onClose={() => setManualDebtOpen(false)}
+        onSubmit={handleManualDebtSubmit}
       />
     </DashboardContent>
   );

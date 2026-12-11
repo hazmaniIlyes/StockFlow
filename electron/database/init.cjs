@@ -289,6 +289,23 @@ function initDatabase() {
     console.log('[SQLite] Migration: added buyingPrice column to invoice_products table');
   }
 
+  // ── Runtime migration — client_manual_debts table ────────────────────────────
+  // Stores manual debt entries linked to a client. Each row is a single charge
+  // recorded without an invoice (e.g. goods sold off-system). ON DELETE CASCADE
+  // ensures entries are removed automatically when the client is deleted.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS client_manual_debts (
+      id TEXT PRIMARY KEY,
+      clientId TEXT NOT NULL,
+      amount REAL NOT NULL DEFAULT 0,
+      date TEXT NOT NULL,
+      note TEXT NOT NULL DEFAULT '',
+      createdAt TEXT NOT NULL,
+      FOREIGN KEY (clientId) REFERENCES clients(id) ON DELETE CASCADE
+    );
+  `);
+  console.log('[SQLite] Migration: ensured client_manual_debts table exists');
+
   // Log the database path for debugging
   console.log(`[SQLite] Database initialized at: ${dbPath}`); // Helps the developer find the .db file
 

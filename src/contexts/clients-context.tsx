@@ -1,20 +1,28 @@
 import type { ReactNode } from 'react';
-import type { Client } from 'src/_mock/_data';
+import type { Client, ManualDebt } from 'src/_mock/_data';
 
 import { useRef, useMemo, useState, useEffect, useContext, useCallback, createContext } from 'react';
 
-import { clientsDB, isElectron } from 'src/services/db'; // Import database service for SQLite client operations
+import { clientsDB, isElectron, manualDebtsDB } from 'src/services/db'; // Import database service for SQLite client operations
 
 // ======================================================================
 
 type ClientsContextType = {
   clients: Client[];
+  manualDebts: Record<string, ManualDebt[]>;
   getClient: (id: string) => Client | undefined;
   getClientByName: (name: string) => Client | undefined;
   addClient: (client: Omit<Client, 'id'>) => Client;
   updateClient: (id: string, data: Partial<Client>) => void;
   deleteClient: (id: string) => void;
   recordPayment: (id: string, amount: number) => void;
+  getManualDebts: (clientId: string) => Promise<ManualDebt[]>;
+  addManualDebt: (data: {
+    clientId: string;
+    amount: number;
+    date?: string;
+    note?: string;
+  }) => Promise<ManualDebt>;
   updateClientFromInvoice: (
     clientName: string,
     phone: string,
@@ -42,10 +50,13 @@ type ProviderProps = {
 
 export function ClientsProvider({ children }: ProviderProps) {
   const [clients, setClients] = useState<Client[]>([]);
-  // Keep a ref always pointing to the latest clients array so stable callbacks
+  const [manualDebts, setManualDebts] = useState<Record<string, ManualDebt[]>>({});
+  // Keep refs always pointing to the latest arrays so stable callbacks
   // (with [] deps) can access current data without causing recreations.
   const clientsRef = useRef<Client[]>(clients);
   useEffect(() => { clientsRef.current = clients; }, [clients]);
+  const manualDebtsRef = useRef<Record<string, ManualDebt[]>>(manualDebts);
+  useEffect(() => { manualDebtsRef.current = manualDebts; }, [manualDebts]);
 
   // ── Load clients from SQLite on mount ──────────────────────────────
   // Replaces the old useState([]) that used no initial data or mock data.
@@ -230,28 +241,102 @@ export function ClientsProvider({ children }: ProviderProps) {
     }
 
     setClients([]);
+    setManualDebts({});
   }, []);
+
+  const getManualDebts = useCallback(async (clientId: string): Promise<ManualDebt[]> => {
+    if (isElectron()) {
+      try {
+        const debts = await manualDebtsDB.getByClient(clientId);
+        setManualDebts((prev) => ({ ...prev, [clientId]: debts }));
+        return debts;
+      } catch (err) {
+        window.appLog?.error('[ClientsContext] Failed to load manual debts from SQLite:', err);
+        return [];
+      }
+    }
+    return manualDebtsRef.current[clientId] ?? [];
+  }, []);
+
+  const addManualDebt = useCallback(
+    async (data: {
+      clientId: string;
+      amount: number;
+      date?: string;
+      note?: string;
+    }): Promise<ManualDebt> => {
+      const amount = Number(data.amount);
+      if (!Number.isFinite(amount) || amount <= 0) {
+        throw new Error('Manual debt amount must be greater than 0');
+      }
+      const target = clientsRef.current.find((c) => c.id === data.clientId);
+      if (!target) {
+        throw new Error('Client not found');
+      }
+
+      const newDebt: ManualDebt = {
+        id: `debt-${Date.now()}`,
+        clientId: data.clientId,
+        amount,
+        date: data.date || new Date().toISOString().split('T')[0],
+        note: data.note?.trim() || '',
+        createdAt: new Date().toISOString(),
+      };
+
+      const savedDebt = isElectron() ? await manualDebtsDB.add(newDebt) : newDebt;
+
+      setManualDebts((prev) => ({
+        ...prev,
+        [data.clientId]: [savedDebt, ...(prev[data.clientId] ?? [])],
+      }));
+
+      setClients((prev) =>
+        prev.map((c) => {
+          if (c.id !== data.clientId) return c;
+          const newTotalPurchases = c.totalPurchases + savedDebt.amount;
+          const newRemainingBalance = c.remainingBalance + savedDebt.amount;
+          const newStatus: Client['status'] =
+            newRemainingBalance <= 0 ? 'paid' : c.totalPaid > 0 ? 'partly-paid' : 'unpaid';
+          return {
+            ...c,
+            totalPurchases: newTotalPurchases,
+            remainingBalance: newRemainingBalance,
+            status: newStatus,
+          };
+        })
+      );
+
+      return savedDebt;
+    },
+    []
+  );
 
   const value = useMemo(
     () => ({
       clients,
+      manualDebts,
       getClient,
       getClientByName,
       addClient,
       updateClient,
       deleteClient,
       recordPayment,
+      getManualDebts,
+      addManualDebt,
       updateClientFromInvoice,
       clearAll,
     }),
     [
       clients,
+      manualDebts,
       getClient,
       getClientByName,
       addClient,
       updateClient,
       deleteClient,
       recordPayment,
+      getManualDebts,
+      addManualDebt,
       updateClientFromInvoice,
       clearAll,
     ]

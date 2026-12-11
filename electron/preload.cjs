@@ -45,6 +45,11 @@ contextBridge.exposeInMainWorld('database', {
   deleteClient: (id) => ipcRenderer.invoke('db:clients:delete', id),                    // Delete a client by ID
   clearClients: () => ipcRenderer.invoke('db:clients:clearAll'),                        // Delete ALL clients (admin reset)
 
+  // ── Client Manual Debts ──────────────────────────────────────────────
+
+  getManualDebts: (clientId) => ipcRenderer.invoke('db:manualDebts:getByClientId', clientId), // Fetch manual debts for a client
+  addManualDebt: (data) => ipcRenderer.invoke('db:manualDebts:add', data),                    // Add a manual debt and update client balance
+
   // ── Suppliers ────────────────────────────────────────────────────────
 
   getSuppliers: () => ipcRenderer.invoke('db:suppliers:getAll'),                        // Fetch all suppliers with their catalogs
